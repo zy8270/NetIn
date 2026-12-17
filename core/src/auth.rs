@@ -137,11 +137,11 @@ fn validate(c: &Credentials) -> Result<(), Error> {
         || c.user.is_empty()
         || c.user.len() > 64
         || c.user.chars().any(char::is_control)
-        || c.password.chars().count() < 12
+        || c.password.chars().count() < 8
         || c.password.len() > 512
     {
         return Err(bad(
-            "用户名需为 1–64 字节，密码至少 12 个字符且不超过 512 字节",
+            "用户名需为 1–64 字节，密码至少 8 个字符且不超过 512 字节",
         ));
     }
     Ok(())

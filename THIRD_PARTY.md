@@ -6,6 +6,7 @@ NetIn 自有代码按 MIT 授权。各上游项目保留自己的版权和许可
 | --- | --- | --- |
 | Android 和桌面界面 | [JetBrains Compose](https://github.com/JetBrains/compose-multiplatform)、[AndroidX](https://developer.android.com/jetpack/androidx) | Apache-2.0，具体组件见 Gradle 依赖树 |
 | HTTP 和 SSH | [axum](https://github.com/tokio-rs/axum)、[russh](https://github.com/Eugeny/russh) | MIT / MIT，精确版本见 Cargo.lock |
+| 旧版 WebView 布局适配 | [resize-observer-polyfill 1.5.1](https://github.com/que-etc/resize-observer-polyfill) | MIT，许可文本见 notices |
 | Web 终端 | [xterm.js 6.0.0](https://github.com/xtermjs/xterm.js) 与 addon-fit | MIT，许可文本见 notices |
 | 界面图标 | [Lucide 0.544.0](https://github.com/lucide-icons/lucide) | ISC 和 MIT，许可文本见 notices |
 | frpc | [fatedier/frp v0.69.1](https://github.com/fatedier/frp/tree/v0.69.1) | Apache-2.0，独立进程 |

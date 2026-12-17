@@ -2,6 +2,7 @@ mod android;
 mod auth;
 mod browser;
 mod config;
+mod direct;
 mod files;
 mod ssh;
 mod tunnels;
@@ -67,6 +68,8 @@ pub struct Server {
     revision: watch::Sender<u64>,
     bridge: browser::Bridge,
     streams: tokio::sync::Semaphore,
+    key_decodes: Arc<tokio::sync::Semaphore>,
+    endpoints: Mutex<Vec<direct::Endpoint>>,
 }
 #[derive(Clone)]
 struct Peer {
@@ -110,6 +113,8 @@ impl Server {
             revision: watch::channel(0).0,
             bridge: browser::Bridge::new(),
             streams: tokio::sync::Semaphore::new(160),
+            key_decodes: Arc::new(tokio::sync::Semaphore::new(2)),
+            endpoints: Mutex::new(vec![]),
         }))
     }
 }
@@ -149,7 +154,7 @@ fn identity(port: u16, h: &HeaderMap, cfg: &Config) -> Option<Peer> {
         } else {
             "x-forwarded-proto"
         };
-        if !t.enabled || host != t.domain || last(proto)? != "https" {
+        if t.tcp || !t.enabled || host != t.domain || last(proto)? != "https" {
             return None;
         }
         let raw = match kind {
@@ -176,7 +181,36 @@ async fn guard(
     if path == "/healthz" && port == 17787 {
         return Ok("netin-ok".into_response());
     }
-    let peer = identity(port, h, &s.config.lock().unwrap()).ok_or_else(forbidden)?;
+    // Do not treat the Cloudflare origin as a second local API. Only redirect
+    // an unproxied browser visit to the real loopback login.
+    if port == 17790
+        && path == "/"
+        && req.method() == Method::GET
+        && matches!(
+            header_str(h, "host"),
+            Some("127.0.0.1:17790" | "localhost:17790")
+        )
+        && ![
+            "forwarded",
+            "x-forwarded-for",
+            "x-forwarded-proto",
+            "cf-connecting-ip",
+            "cf-ray",
+            "origin",
+        ]
+        .iter()
+        .any(|n| h.contains_key(*n))
+    {
+        return Ok(axum::response::Redirect::temporary("http://127.0.0.1:17787/").into_response());
+    }
+    let peer = if matches!(port, direct::LAN | direct::FRP) {
+        req.extensions()
+            .get::<direct::Source>()
+            .and_then(|d| d.peer(h))
+    } else {
+        identity(port, h, &s.config.lock().unwrap())
+    }
+    .ok_or_else(forbidden)?;
     if s.auth.lock().unwrap().blocked(peer.ip) {
         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "此 IP 已被暂时封禁"));
     }
@@ -217,6 +251,9 @@ async fn guard(
         }
         req.extensions_mut().insert(session);
     }
+    // Early Android WebView versions do not include WebSockets under 'self'.
+    // The authority has already been matched against this listener above.
+    let ws_origin = format!("{}://{}", if peer.local { "ws" } else { "wss" }, peer.host);
     req.extensions_mut().insert(peer);
     let mut response = next.run(req).await;
     let h = response.headers_mut();
@@ -225,13 +262,16 @@ async fn guard(
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
         ("x-frame-options", "DENY"),
-        (
-            "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        ),
     ] {
         h.insert(key, HeaderValue::from_static(val));
     }
+    let policy = format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' {ws_origin}; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    );
+    h.insert(
+        "content-security-policy",
+        HeaderValue::from_str(&policy).map_err(internal)?,
+    );
     Ok(response)
 }
 
@@ -240,6 +280,9 @@ async fn status(
     Extension(who): Extension<Session>,
     Extension(peer): Extension<Peer>,
 ) -> Api {
+    let device = android::document(json!({"op":"status"}))
+        .await
+        .unwrap_or_else(|_| json!({}));
     let c = s.config.lock().unwrap();
     let mut options = c.options.clone();
     let mut secrets = serde_json::Map::new();
@@ -255,12 +298,13 @@ async fn status(
     }
     Ok(Json(
         json!({"user":c.user,"options":options,"saved":secrets,"agents":*s.tunnels.lock().unwrap(),"local":peer.local,
- "browserOnline":s.bridge.online(),"expires":who.born()+u64::from(c.options.policy.lifetime_minutes)*60,"version":env!("CARGO_PKG_VERSION")}),
+ "endpoints":*s.endpoints.lock().unwrap(),"device":device,"browserOnline":s.bridge.online(),"serverTime":auth::now(),"expires":who.born()+u64::from(c.options.policy.lifetime_minutes)*60,"version":env!("CARGO_PKG_VERSION")}),
     ))
 }
 async fn save(
     State(s): State<App>,
     Extension(who): Extension<Session>,
+    Extension(peer): Extension<Peer>,
     Json(mut opt): Json<Options>,
 ) -> Api {
     let _guard = s.login.lock().await;
@@ -268,10 +312,14 @@ async fn save(
         return Err(forbidden());
     }
     let mut cfg = s.config.lock().unwrap();
+    if cfg.options.lan != opt.lan && !peer.local {
+        return Err(bad("请在安卓主机上修改局域网监听设置"));
+    }
     opt.tunnels.merge_secrets(&cfg.options.tunnels);
     opt.check()?;
-    let restart = serde_json::to_vec(&cfg.options.tunnels).map_err(internal)?
-        != serde_json::to_vec(&opt.tunnels).map_err(internal)?;
+    let restart = opt.lan != cfg.options.lan
+        || serde_json::to_vec(&cfg.options.tunnels).map_err(internal)?
+            != serde_json::to_vec(&opt.tunnels).map_err(internal)?;
     let mut new = cfg.clone();
     new.options = opt;
     s.store.save(&new).map_err(internal)?;
@@ -336,6 +384,7 @@ async fn start_listeners(
         let router = routes(s.clone(), port);
         tasks.spawn(async move { axum::serve(listener, router).await });
     }
+    tasks.spawn(direct::supervise(s.clone()));
     tasks.spawn(tunnels::supervise(s));
     Ok(tasks)
 }

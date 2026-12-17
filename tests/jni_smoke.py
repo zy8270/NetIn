@@ -5,6 +5,7 @@ import httpx
 import json
 import secrets
 import socket
+from pathlib import Path
 import subprocess
 import tempfile
 import websockets
@@ -35,6 +36,36 @@ async def mirror(secret, cookie):
             await viewer.send('{"op":"tap","x":0.25,"y":0.6}')
             assert json.loads(await device.recv())["x"] == 0.25
         assert json.loads(await device.recv())["op"] == "reset"
+
+
+async def delayed(secret, cookie):
+    # The client connects first. The host starts its dedicated WebView on demand.
+    async with websockets.connect(
+        ws + "/api/browser",
+        origin=host,
+        additional_headers={"Cookie": cookie},
+        proxy=None,
+    ) as viewer:
+        await viewer.send(json.dumps({"op": "open", "url": "http://192.168.42.7/"}))
+        await asyncio.sleep(0.25)
+        async with websockets.connect(
+            ws + "/device", additional_headers={"X-Device": secret}, proxy=None
+        ) as device:
+            assert json.loads(await device.recv())["url"] == "http://192.168.42.7/"
+            async with websockets.connect(
+                ws + "/api/browser",
+                origin=host,
+                additional_headers={"Cookie": cookie},
+                proxy=None,
+            ) as second:
+                assert "已有控制端" in await second.recv()
+            await device.send(b"\xff\xd8delayed")
+            assert await viewer.recv() == b"\xff\xd8delayed"
+            await device.send("检查地址")
+            assert await viewer.recv() == "检查地址"
+            await viewer.close()
+            assert json.loads(await device.recv())["op"] == "reset"
+    await asyncio.sleep(0.15)
 
 
 def test():
@@ -72,6 +103,56 @@ def test():
                 cfg.update(browser=True, networks=["192.168.42.0/24"])
                 assert c.post("/api/settings", json=cfg).status_code == 200
                 assert c.get("/api/files?tree=true").json()["items"] == []
+                grant = Path(d) / "primary/.grant"
+                assert c.get("/api/files?storage=true").status_code == 400
+                grant.touch()
+                assert (
+                    c.post(
+                        "/api/files", json=dict(storage=True, op="mkdir", path="DCIM")
+                    ).status_code
+                    == 200
+                )
+                assert (
+                    c.post(
+                        "/api/upload?storage=true&path=DCIM/vid.mp4",
+                        content=b"ABCDEFGHIJ",
+                    ).status_code
+                    == 200
+                )
+                assert (
+                    c.get("/api/files?storage=true&path=DCIM").json()["items"][0][
+                        "name"
+                    ]
+                    == "vid.mp4"
+                )
+                assert (
+                    c.get(
+                        "/api/download?storage=true&path=DCIM/vid.mp4",
+                        headers={"Range": "bytes=4-6"},
+                    ).content
+                    == b"EFG"
+                )
+                assert (
+                    c.get("/api/files?storage=true&path=Android/data").status_code
+                    == 403
+                )
+                assert c.get("/api/files?storage=true&path=../state").status_code == 400
+                grant.unlink()
+                assert (
+                    c.get("/api/download?storage=true&path=DCIM/vid.mp4").status_code
+                    == 400
+                )
+                print(
+                    "PASS storage grant, list, create, video Range, protected paths and revoke"
+                )
+                asyncio.run(
+                    asyncio.wait_for(
+                        delayed(secret, "netin_local=" + c.cookies["netin_local"]), 8
+                    )
+                )
+                print(
+                    "PASS viewer before device, busy session, device errors and shutdown"
+                )
                 asyncio.run(
                     asyncio.wait_for(
                         mirror(secret, "netin_local=" + c.cookies["netin_local"]), 6

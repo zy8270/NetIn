@@ -15,6 +15,21 @@ host.stdout.once('data', async (buf) => {
     pretendToBeVisual: true,
   })
   const w = dom.window
+  // Test the actual bundle with built-ins missing on early Nougat WebViews.
+  for (const name of [
+    'getOwnPropertyDescriptors',
+    'fromEntries',
+    'entries',
+    'values',
+    'hasOwn',
+  ])
+    delete w.Object[name]
+  delete w.Array.prototype.flatMap
+  delete w.Promise.prototype.finally
+  delete w.String.prototype.padStart
+  delete w.Element.prototype.replaceChildren
+  delete w.queueMicrotask
+  delete w.WeakRef
   const $ = (q) => w.document.querySelector(q)
   let cookie = ''
   w.fetch = async (url, opt = {}) => {
@@ -45,12 +60,14 @@ host.stdout.once('data', async (buf) => {
   try {
     w.eval(fs.readFileSync('web/dist/main.js', 'utf-8'))
     await wait('#sign')
+    assert.equal($('#sign').elements.password.minLength, 8)
     $('#sign').elements.user.value = 'devAdmin'
     $('#sign').elements.password.value = $('#sign').elements.again.value =
       require('node:crypto').randomUUID()
     submit('#sign')
     await wait('.hero')
-    console.log('PASS bootstrap and overview')
+    assert.match($('#endpointList').textContent, /127\.0\.0\.1:17787/)
+    console.log('PASS bootstrap and access addresses')
     for (const [h, q] of Object.entries({
       ssh: '#ssh',
       files: '#items',
@@ -64,16 +81,86 @@ host.stdout.once('data', async (buf) => {
       if (h === 'ssh') {
         $('#termux').click()
         assert.equal($('#ssh').elements.port.value, '8022')
+        const fields = $('#ssh').elements
+        fields.method.value = 'key'
+        fields.method.dispatchEvent(new w.Event('change'))
+        assert.equal(fields.privateKey.required, true)
+        assert.equal(fields.password.required, false)
+        assert.equal($('#keyFields').hidden, false)
+        console.log('PASS password and private key selectors')
+      }
+      if (h === 'browser') {
+        assert.equal($('#navigate button').disabled, true)
+      }
+      if (h === 'tunnels') {
+        const f = $('#tunnels').elements
+        assert.equal(f.mode.value, 'tcp')
+        f.server.value = '203.0.113.9'
+        f.remote_port.value = '18443'
+        f.frpToken.value = 'fixture'
+        f.ngrokDomain.value = 'panel.example.com'
+        f.cloudflareToken.value = 'unsaved'
+        f.frpToken.dispatchEvent(new w.Event('input', { bubbles: true }))
+        assert.match($('#preview').textContent, /203\.0\.113\.9:18443/)
+        assert.equal(w.localStorage.length + w.sessionStorage.length, 0)
+        console.log('PASS preview without domain and memory-only draft')
       }
     }
     $('#prefs').elements.networks.value = '192.168.77.0/24'
     $('#prefs').elements.vpn.checked = true
+    $('#prefs').elements.browser.checked = true
+    assert.equal($('#password').elements.password.minLength, 8)
     submit('#prefs')
     await wait('#toast:not([hidden])')
     assert.equal($('#toast').textContent, '设置已保存')
     w.location.hash = 'home'
     await wait('.hero')
     assert.match(w.document.body.textContent, /已开启/)
+    w.location.hash = 'tunnels'
+    const draft = (await wait('#tunnels')).elements
+    assert.equal(draft.frpToken.value, 'fixture')
+    assert.equal(draft.server.value, '203.0.113.9')
+    assert.equal(draft.remote_port.value, '18443')
+    assert.equal(draft.cloudflareToken.value, 'unsaved')
+    assert.equal(draft.ngrokDomain.value, 'panel.example.com')
+    $('#discard').click()
+    for (let n = 0; n < 120 && $('#tunnels')?.elements.frpToken.value; n++)
+      await sleep(20)
+    assert.equal($('#tunnels').elements.frpToken.value, '')
+    console.log('PASS drafts restored on navigation, then discarded')
+    w.location.hash = 'browser'
+    const nav = await wait('#navigate')
+    assert.equal($('#navigate button').disabled, false)
+    nav.elements.url.value = '192.168.70.2'
+    submit('#navigate')
+    assert.match($('#tip').textContent, /192\.168\.70\.2\/32/)
+    let calls = 0
+    w.WebSocket = class {
+      constructor() {
+        this.readyState = 0
+        calls++
+        setTimeout(() => {
+          this.readyState = 1
+          this.onopen()
+        }, 1)
+      }
+      send(payload) {
+        this.sent = JSON.parse(payload)
+        w.lastOpen = this.sent
+      }
+      close() {
+        this.onclose?.()
+      }
+    }
+    nav.elements.url.value = '192.168.77.1:8080/home'
+    submit('#navigate')
+    await sleep(25)
+    assert.equal(w.lastOpen.url, 'http://192.168.77.1:8080/home')
+    $('#quit').click()
+    submit('#navigate')
+    await sleep(25)
+    assert.equal(calls, 2)
+    console.log('PASS address normalization, subnet hint, stop and reconnect')
     $('#out').click()
     await wait('#sign')
     assert(!$('#sign').elements.again)

@@ -109,7 +109,8 @@ export const time = (t) =>
 export const submit = (label = '保存设置', sym = 'Save') =>
   `<button type="submit" class="primary">${icon(sym)}${label}</button>`
 export const native = () =>
-  /Android.*\bwv\b/.test(navigator.userAgent) &&
+  (/NetInHost\//.test(navigator.userAgent) ||
+    /Android.*\bwv\b/.test(navigator.userAgent)) &&
   location.host === '127.0.0.1:17787'
 let timer
 export function notify(text) {
@@ -128,7 +129,11 @@ export async function api(path, body) {
           headers: { 'X-NetIn': '1', 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }
-  const r = await fetch('/api/' + path, options)
+  // Chromium before 64 defaults to omitting credentials even for the same origin.
+  const r = await fetch('/api/' + path, {
+    ...options,
+    credentials: 'same-origin',
+  })
   const data =
     r.status === 204
       ? {}

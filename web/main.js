@@ -1,3 +1,4 @@
+import './compat.js'
 import '@xterm/xterm/css/xterm.css'
 import './style.css'
 import {
@@ -18,6 +19,14 @@ import { terminal, files, browser } from './tools.js'
 const target = $('#app')
 let setup = new URLSearchParams(location.hash.slice(1)).get('setup')
 if (setup) history.replaceState(null, '', '/')
+// Old WebViews include the full URL in warnings for unrecognized viewport
+// keys. Enhance only after removing the one-time setup fragment.
+const viewport = $('meta[name="viewport"]')
+if (window.CSS && CSS.supports('padding', 'env(safe-area-inset-top)'))
+  viewport.content += ',viewport-fit=cover'
+if ('virtualKeyboard' in navigator)
+  viewport.content += ',interactive-widget=resizes-content'
+let draft = null
 let state,
   cleanup = () => {},
   timeout,
@@ -32,7 +41,7 @@ const pages = {
   settings: ['设置', 'Settings'],
 }
 const providers = [
-  ['frp', 'frp', '自托管 frps · HTTPS 反向代理'],
+  ['frp', 'frp', '自托管 frps · IP 端口映射或域名访问'],
   ['ngrok', 'ngrok', '使用固定 HTTPS 域名'],
   ['cloudflare', 'Cloudflare Tunnel', '控制台指定本机服务地址'],
 ]
@@ -47,6 +56,7 @@ function clear() {
 async function entry(reason = '') {
   ++seq
   clear()
+  draft = null
   state = null
   loginMode = true
   let c
@@ -68,7 +78,7 @@ async function entry(reason = '') {
      ? '<p class="warn">请从安卓应用或主机终端提供的初始化链接打开。</p>'
      : `<form id="sign">
  ${field('账号', 'user', '', 'text', 'autocomplete="username" required autofocus')}
- ${field('密码', 'password', '', 'password', 'required autocomplete="' + (first ? 'new-password' : 'current-password') + '" ' + (first ? 'minlength="12" placeholder="至少 12 个字符"' : ''))}
+ ${field('密码', 'password', '', 'password', 'required autocomplete="' + (first ? 'new-password' : 'current-password') + '" ' + (first ? 'minlength="8" placeholder="至少 8 个字符"' : ''))}
  ${first ? field('确认密码', 'again', '', 'password', 'required autocomplete="new-password"') : ''}
  ${c.captcha ? `<div class="row">${field('验证码', 'code', '', 'text', 'required inputmode="numeric" maxlength="5"')}<button class="captcha" id="refresh" type="button" title="更换验证码"><img alt="验证码" src="data:image/png;base64,${esc(c.captcha)}"></button></div>` : ''}
  <div class="warn" role="alert">${esc(reason)}</div>
@@ -121,7 +131,7 @@ async function render() {
   loginMode = false
   timeout = setTimeout(
     () => entry('会话已到期，请重新登录'),
-    Math.max(1000, state.expires * 1000 - Date.now())
+    Math.max(1000, (state.expires - state.serverTime) * 1000)
   )
   target.innerHTML = `<div class="shell"><aside>${logo}<nav>${Object.entries(
     pages
@@ -152,13 +162,63 @@ async function render() {
   ]($('#content'), state, save)
   if (typeof result === 'function') cleanup = result
 }
+function accessList(s) {
+  const t = s.options.tunnels
+  const direct = s.endpoints || []
+  const links = []
+  if (s.local) links.push(['本机', 'http://127.0.0.1:17787', '仅此设备'])
+  if (!s.options.lan && s.local)
+    links.push([
+      '局域网',
+      (s.device?.addresses || []).map((ip) => ip + ':17791').join(' / ') ||
+        '尚无 Wi-Fi 或有线网络',
+      '未监听 · 在设置中启用',
+    ])
+  if (s.options.lan && !direct.some((d) => d.url.endsWith(':17791')))
+    links.push(['局域网', '等待局域网地址', '检查 Wi-Fi 或网线，稍后刷新'])
+  for (const d of direct) {
+    const label = (s.device?.addresses || []).some(
+      (ip) => d.url === 'https://' + ip + ':17791'
+    )
+      ? '局域网'
+      : 'frp TCP'
+    links.push([
+      label,
+      d.url,
+      d.error || (label === '局域网' ? '已监听' : '本机已监听 · 外网需验证'),
+      d.fingerprint,
+    ])
+  }
+  for (const [k, name] of providers) {
+    if (t[k].enabled && !t[k].tcp)
+      links.push([
+        name,
+        'https://' + t[k].domain,
+        '443 · ' + s.agents[providers.findIndex(([id]) => id === k)],
+      ])
+  }
+  if (!links.length) links.push(['当前入口', location.origin, '已连接'])
+  return links
+    .map(
+      ([
+        label,
+        url,
+        info,
+        fp,
+      ]) => `<div class="accessLine"><div class="heading"><small>${esc(label)} · ${esc(info)}</small></div><strong class="address">${esc(url)}</strong>
+    ${fp ? `<details><summary>核对自签名证书 SHA-256</summary><small class="address">${esc(fp)}</small></details>` : ''}</div>`
+    )
+    .join('')
+}
 function home(el, s) {
   const opt = s.options,
     count = providers.filter(([id]) => opt.tunnels[id].enabled).length
   el.innerHTML = `<div class="hero"><div class="signal"><span></span>Web 服务运行中</div>
  <h2>${s.local ? '本机管理' : '远程访问'}</h2>
- <div class="details"><span>${icon('Network')} 已启用 ${count} 条隧道</span><span>${icon('ShieldCheck')} 会话至 ${time(s.expires)}</span></div>
+ <div class="details"><span>${icon('Network')} 已启用 ${count} 条隧道</span><span>${icon('ShieldCheck')} 会话至 ${time(s.expires - s.serverTime + Date.now() / 1000)}</span></div>
  <svg viewBox="0 0 260 172" class="art" aria-hidden="true"><g fill="none" stroke="currentColor"><circle cx="153" cy="85" r="60"/><circle cx="153" cy="85" r="95"/><circle cx="153" cy="85" r="132"/><path d="M25 125H94L152 66L196 111H255M50 12L103 65H237"/></g><g fill="#9df4d0"><circle cx="94" cy="125" r="5"/><circle cx="103" cy="65" r="5"/><circle cx="196" cy="111" r="5"/><circle cx="152" cy="66" r="9"/></g></svg></div>
+ <div class="heading"><h2>面板访问地址</h2><button id="addresses">${icon('RefreshCw', 16)}刷新</button></div>
+ <section class="card listing" id="endpointList">${accessList(s)}</section>
  <div class="heading"><h2>常用工具</h2></div>
  <div class="shortcuts">${[
    ['ssh', 'Terminal', 'SSH 终端', opt.favorites.length + ' 个常用连接'],
@@ -177,8 +237,21 @@ function home(el, s) {
    )
    .join('')}</div>
  <div class="heading"><h2>隧道状态</h2><a href="#tunnels">管理隧道 ${icon('ChevronRight', 15)}</a></div>
- <section class="card listing">${providers.map(([k, title], i) => `<div class="line"><div class="avatar">${icon(i === 0 ? 'Server' : 'Cloud')}</div><div class="grow"><strong>${title}</strong><small>${esc(opt.tunnels[k].domain || '未配置域名')}</small></div><span class="pill ${s.agents[i] === '进程运行中' ? 'active' : ''}">${esc(s.agents[i] || '待检查')}</span></div>`).join('')}</section>
- <p class="hint">进程状态由主机上报。请通过外网访问域名，确认端到端连通性。</p>`
+ <section class="card listing">${providers.map(([k, title], i) => `<div class="line"><div class="avatar">${icon(i === 0 ? 'Server' : 'Cloud')}</div><div class="grow"><strong>${title}</strong><small>${esc(opt.tunnels[k].tcp ? (opt.tunnels[k].domain || opt.tunnels[k].server || '未配置') + ':' + opt.tunnels[k].remote_port : opt.tunnels[k].domain || '未配置域名')}</small></div><span class="pill ${s.agents[i] === '进程运行中' ? 'active' : ''}">${esc(s.agents[i] || '待检查')}</span></div>`).join('')}</section>
+ <p class="hint">进程状态由主机上报。公网地址需在外网验证。首次连接自签名地址时，请与主机显示的证书指纹逐字核对。</p>`
+  const list = $('#endpointList')
+  let previousMarkup = accessList(s)
+  const refresh = async () => {
+    const next = await api('status')
+    const markup = accessList(next)
+    if (list.isConnected && previousMarkup !== markup) {
+      list.innerHTML = markup
+      previousMarkup = markup
+    }
+  }
+  bind('#addresses', refresh)
+  const poll = setInterval(() => refresh().catch(() => {}), 10000)
+  return () => clearInterval(poll)
 }
 function settings(el, s, save) {
   const { policy: p, networks, vpn, browser } = s.options
@@ -195,13 +268,19 @@ function settings(el, s, save) {
  <p>SSH、远端浏览器和 VPN 仅能连接已授权的私有网段。Termux 本机连接可直接使用。</p>
  ${field('允许的 IPv4 网段，用逗号隔开', 'networks', networks.join(', '), 'text', 'placeholder="192.168.1.0/24, 10.0.0.0/24"')}
  <div class="row wrap">${toggle('browser', '远端浏览器', browser)}${toggle('vpn', 'Windows VPN', vpn)}</div>
+ ${
+   s.local
+     ? `<div class="row wrap">${toggle('lan', '局域网 HTTPS 访问', s.options.lan)}${native() ? '<a href="netin://host">开机自启与保活</a>' : ''}</div>
+ <p>只在本机 Wi-Fi 或以太网的私有 IPv4 地址监听 17791。保存后在概览查看完整地址和证书指纹。</p>`
+     : ''
+ }
  <p>Windows 客户端使用 HTTPS 面板地址和此处的管理员账号连接，按所选网段分流。</p></section>
  <section class="card"><h3>登录保护</h3><p>会话总时长与空闲超时，以先到达的时间为准。</p>
  <div class="grid">${defs.map(([k, v]) => field(v, k, p[k], 'number', 'min="1" required')).join('')}</div>${submit()}</section></form>
  <form id="password" class="card"><h3>管理员账号</h3>
  ${field('账号', 'user', s.user, 'text', 'required autocomplete="username"')}
  ${field('原密码', 'current', '', 'password', 'required autocomplete="current-password"')}
- ${field('新密码', 'password', '', 'password', 'required minlength="12" placeholder="至少 12 个字符" autocomplete="new-password"')}
+ ${field('新密码', 'password', '', 'password', 'required minlength="8" placeholder="至少 8 个字符" autocomplete="new-password"')}
  ${submit('修改并退出所有设备', 'Key')}</form>`
   bind(
     '#prefs',
@@ -216,6 +295,7 @@ function settings(el, s, save) {
           .filter(Boolean),
         browser: fd.has('browser'),
         vpn: fd.has('vpn'),
+        ...(s.local ? { lan: fd.has('lan') } : {}),
       })
     },
     'submit'
@@ -230,25 +310,78 @@ function settings(el, s, save) {
   )
 }
 function tunnels(el, s, save) {
-  el.innerHTML = `<p>三种入口可同时开启。只填写域名，不带协议或路径。令牌保存后不回显，更换目标时需重新输入。</p>
- <form id="tunnels">${providers
-   .map(([k, title, desc], i) => {
-     const t = s.options.tunnels[k]
-     return `<section class="card">
- <div class="heading"><h3>${title}</h3>${toggle(k, '启用', t.enabled)}</div><p>${desc} · ${esc(s.agents[i])}</p>
- ${
-   k === 'frp'
-     ? `<div class="grid">${field('frps 服务域名', 'server', t.server)}${field('控制端口', 'port', t.port || 7000, 'number', 'min="1" max="65535"')}</div>
- <label>frps 受信任 CA 证书（PEM）<textarea rows="3" name="ca" placeholder="-----BEGIN CERTIFICATE-----">${esc(t.ca)}</textarea></label>
- <p>在 frps 前终止 HTTPS 并覆盖来源头，详见仓库的部署说明。</p>`
-     : ''
- }
- ${k === 'cloudflare' ? '<p>在 Cloudflare 控制台将此域名指向 <code>http://127.0.0.1:17790</code>，保留原始 Host。</p>' : ''}
- <div class="grid">${field('公网域名', k + 'Domain', t.domain, 'text', 'placeholder="panel.example.com"')}
- ${field(k === 'ngrok' ? 'Authtoken' : '令牌', k + 'Token', '', 'password', 'autocomplete="new-password" placeholder="' + (s.saved[k] ? '已保存，留空保留' : '请输入令牌') + '"')}</div>
- </section>`
-   })
-   .join('')}${submit('应用隧道配置')}</form>`
+  // Keep credentials in this document only, clear on successful save or sign-out.
+  const cached =
+    draft && draft.expires === s.expires && draft.user === s.user
+      ? draft.values
+      : null
+  el.innerHTML = `<p>三种入口可同时启用。切换页面会保留本次草稿，刷新、退出或会话到期后清除。已保存的令牌不会回显。</p>
+  <form id="tunnels" autocomplete="off">${providers
+    .map(([k, title, description], i) => {
+      const t = s.options.tunnels[k]
+      const tcp = k === 'frp' && (t.tcp || (!t.server && !t.domain))
+      return `<section class="card">
+    <div class="heading"><h3>${title}</h3>${toggle(k, '启用', t.enabled)}</div>
+    <p>${description} · ${esc(s.agents[i])}</p>
+    ${
+      k === 'frp'
+        ? `<label>转发方式<select name="mode">
+    <option value="tcp" ${tcp ? 'selected' : ''}>TCP 端口映射（无需域名）</option>
+    <option value="http" ${!tcp ? 'selected' : ''}>HTTP 域名转发（前置 HTTPS）</option>
+    </select></label>
+    <div class="grid">${field('frps 服务器 IP 或域名', 'server', t.server, 'text', 'placeholder="203.0.113.10"')}
+    ${field('控制端口 · 连接 frps', 'port', t.port || 7000, 'number', 'min="1" max="65535"')}
+    <div id="remotePort">${field('远端访问端口 · remotePort', 'remote_port', t.remote_port || 8443, 'number', 'min="1" max="65535"')}</div></div>
+    <p id="frpHelp"></p>
+    <label>验证 frps 的 CA 证书（PEM）<textarea rows="3" name="ca" placeholder="-----BEGIN CERTIFICATE-----">${esc(t.ca)}</textarea></label>`
+        : ''
+    }
+    ${k === 'cloudflare' ? '<p>将 Cloudflare 源服务指向 <code>http://127.0.0.1:17790</code> 并保留原始 Host。手机本机面板使用 17787。</p>' : ''}
+    <div class="grid">${field(k === 'frp' ? '公网域名（TCP 模式可留空）' : '公网域名', k + 'Domain', t.domain, 'text', 'placeholder="panel.example.com"')}
+    ${field(k === 'ngrok' ? 'Authtoken' : '令牌', k + 'Token', '', 'password', 'autocomplete="new-password" placeholder="' + (s.saved[k] ? '已保存，留空保留' : '请输入令牌') + '"')}</div>
+    ${k === 'frp' ? '<p class="address" id="preview"></p>' : ''}
+    </section>`
+    })
+    .join('')}
+  <div class="row wrap">${submit('应用隧道配置')}<button type="button" id="discard">丢弃草稿</button></div>
+  <p id="draftHint"></p></form>`
+  const form = $('#tunnels'),
+    fields = Array.from(form.elements).filter((x) => x.name)
+  for (const input of fields) {
+    if (cached && Object.hasOwn(cached, input.name)) {
+      if (input.type === 'checkbox') input.checked = cached[input.name]
+      else input.value = cached[input.name]
+    }
+  }
+  const update = () => {
+    const f = form.elements,
+      tcp = f.mode.value === 'tcp'
+    $('#remotePort').hidden = !tcp
+    f.remote_port.disabled = !tcp
+    $('#frpHelp').textContent = tcp
+      ? 'frps 需放行远端端口。控制连接使用 TLS，建议填入 CA，留空时不验证 frps 身份。浏览器使用 HTTPS，首次连接请核对概览中的证书指纹。'
+      : '需填写公网域名和 CA，并配置 HTTPS 反向代理及来源头。'
+    const host = f.frpDomain.value.trim() || (tcp ? f.server.value.trim() : '')
+    $('#preview').textContent = host
+      ? '外部访问  https://' + host + (tcp ? ':' + f.remote_port.value : '')
+      : ''
+    $('#draftHint').textContent = draft ? '有未应用的更改 · 本次会话中保留' : ''
+  }
+  const remember = () => {
+    const values = {}
+    for (const input of fields)
+      values[input.name] =
+        input.type === 'checkbox' ? input.checked : input.value
+    draft = { user: s.user, expires: s.expires, values }
+    update()
+  }
+  form.addEventListener('input', remember)
+  form.addEventListener('change', remember)
+  update()
+  bind('#discard', () => {
+    draft = null
+    return render()
+  })
   bind(
     '#tunnels',
     async (_, f) => {
@@ -265,12 +398,16 @@ function tunnels(el, s, save) {
         }
         if (k === 'frp')
           Object.assign(tunnels[k], {
+            tcp: fd.get('mode') === 'tcp',
+            remote_port: Number(f.elements.remote_port.value),
             port: Number(fd.get('port')),
             server: fd.get('server').trim().toLowerCase(),
             ca: fd.get('ca').trim(),
           })
       }
-      await save({ tunnels })
+      await save({ tunnels }, false)
+      draft = null
+      if (form.isConnected) await render()
     },
     'submit'
   )

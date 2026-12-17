@@ -774,3 +774,132 @@ dialog h3 {
     padding: 6px 8px;
   }
 }
+
+.accessLine {
+  padding: 13px 0;
+}
+.accessLine + .accessLine {
+  border-top: 1px solid var(--line);
+}
+.accessLine .heading {
+  margin: 0 0 3px;
+}
+.address {
+  font-family: Consolas, monospace;
+  word-break: break-all;
+  user-select: all;
+}
+.accessLine summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-size: 13px;
+  margin-top: 6px;
+}
+#keyFields {
+  display: grid;
+  gap: 12px;
+}
+#keyFields textarea {
+  font-family: monospace;
+}
+#navigate input,
+#input input {
+  min-width: 0;
+}
+#tunnels select {
+  width: 100%;
+  min-width: 0;
+}
+@supports not (height: 100dvh) {
+  .entry,
+  .shell,
+  .loading {
+    min-height: 100vh;
+  }
+  #screen {
+    height: 55vh;
+  }
+  #view {
+    max-height: 70vh;
+  }
+  dialog {
+    max-height: 88vh;
+  }
+  dialog video,
+  dialog img {
+    max-height: 60vh;
+  }
+  .login {
+    max-width: 410px;
+    width: 100%;
+  }
+  main {
+    width: 100%;
+    max-width: 1060px;
+  }
+  .art {
+    top: 0;
+    right: 0;
+  }
+  @media (max-width: 740px) {
+    aside {
+      bottom: 0;
+      right: 0;
+      left: 0;
+      top: auto;
+      padding: 6px;
+    }
+    main {
+      padding: 18px 14px 104px;
+    }
+  }
+}
+@supports not (display: grid) {
+  label,
+  .shell,
+  .entry,
+  .card,
+  form,
+  nav {
+    display: block;
+  }
+  label,
+  form,
+  .card,
+  button,
+  .grid > * {
+    margin-bottom: 10px;
+  }
+  label input {
+    display: block;
+    margin-top: 5px;
+  }
+  .login {
+    margin: 4vh auto;
+  }
+  aside {
+    position: static;
+    height: auto;
+  }
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-around;
+  }
+  main {
+    width: 100%;
+    padding: 14px;
+  }
+  .shortcut {
+    display: inline-block;
+    width: 48%;
+    vertical-align: top;
+  }
+  .row > * + *,
+  .switch span {
+    margin-left: 6px;
+  }
+  .row {
+    max-width: 100%;
+  }
+}

@@ -1,3 +1,4 @@
 asyncssh==2.24.2
 httpx==0.28.1
 websockets==16.0
+bcrypt==4.3.0

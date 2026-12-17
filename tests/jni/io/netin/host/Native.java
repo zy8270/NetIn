@@ -17,6 +17,8 @@ public class Native {
         BufferedReader input = new BufferedReader(new InputStreamReader(System.in));
         String setup = input.readLine();
         String device = input.readLine();
+        Share.storage = Path.of(args[0], "primary");
+        java.nio.file.Files.createDirectory(Share.storage);
         String cmd;
         while ((cmd=input.readLine())!=null) {
             if ("stop".equals(cmd)) {
@@ -30,7 +32,12 @@ public class Native {
 }
 
 class Share {
+    static Path storage;
     public static String dispatch(String input) {
+        if (input.contains("storage")) {
+            if (!java.nio.file.Files.exists(storage.resolve(".grant"))) return "{}";
+            return "{\"ok\":true,\"root\":\"" + storage + "\"}";
+        }
         return "{\"ok\":true,\"items\":[]}";
     }
 }

@@ -19,7 +19,16 @@ WS = BASE.replace("http:", "ws:")
 HEADERS = {"X-NetIn": "1"}
 
 
+client_key = asyncssh.generate_private_key("ssh-ed25519")
+
+
 class SSH(asyncssh.SSHServer):
+    def public_key_auth_supported(self):
+        return True
+
+    def validate_public_key(self, user, key):
+        return user == "local" and key == client_key.convert_to_public()
+
     def begin_auth(self, user):
         return True
 
@@ -86,6 +95,23 @@ async def exercise_ssh(cookie):
                 pass
             assert b"REPLY-netin" in data, data
 
+        opts["key_auth"] = True
+        for phrase, entered in [(None, ""), ("phrase", "bad"), ("phrase", "phrase")]:
+            async with connect() as conn:
+                await conn.send(json.dumps(opts))
+                assert json.loads(await conn.recv()) == {"key": True}
+                pem = client_key.export_private_key(
+                    "openssh", passphrase=phrase, rounds=4
+                ).decode()
+                await conn.send(json.dumps({"private_key": pem, "passphrase": entered}))
+                result = json.loads(await conn.recv())
+                if entered == "bad":
+                    assert "私钥" in result["error"]
+                else:
+                    assert result["ready"], result
+                    assert b"PTY-READY" in await conn.recv()
+        print("PASS real SSH Ed25519 keys, encrypted key, wrong passphrase denied")
+
 
 async def exercise_vpn(cookie, profile):
     async with websockets.connect(
@@ -136,11 +162,27 @@ def main():
                     ).status_code
                     == 403
                 )
-                creds = {"user": "smoke", "password": secrets.token_urlsafe(20)}
+                alias = "http://127.0.0.1:17790/"
+                assert c.get(alias).headers["location"] == BASE + "/"
+                assert (
+                    c.get(alias, headers={"cf-connecting-ip": "192.0.2.1"}).status_code
+                    == 403
+                )
+                assert c.get(alias + "api/status").status_code == 403
+                assert c.get(alias, headers={"Host": "example.org"}).status_code == 403
+                print("PASS local 17790 redirect only, denied forwarded traffic")
+                creds = {"user": "smoke", "password": secrets.token_hex(4)}
                 assert post("login", creds).status_code == 403
                 assert c.post("/api/login", json=creds).status_code == 403
                 setup = initial.split("#setup=")[1]
+                assert (
+                    post(
+                        "login", {**creds, "setup": setup, "password": "1234567"}
+                    ).status_code
+                    == 400
+                )
                 assert post("login", {**creds, "setup": setup}).status_code == 200
+                print("PASS 7-character password rejected and 8 accepted")
                 assert (
                     c.get(
                         "/api/status", headers={"Origin": "https://wrong.example"}
@@ -210,7 +252,7 @@ def main():
                 )
                 print("PASS CRUD, byte ranges, traversal and symlink isolation")
                 cookie = "netin_local=" + c.cookies["netin_local"]
-                asyncio.run(asyncio.wait_for(exercise_ssh(cookie), 15))
+                asyncio.run(asyncio.wait_for(exercise_ssh(cookie), 60))
                 print(
                     "PASS real SSH host key verification, mismatch rejection, password, PTY and resize"
                 )
@@ -223,7 +265,7 @@ def main():
                         dict(
                             user="changed",
                             current=creds["password"],
-                            password=creds["password"] + "xx",
+                            password=secrets.token_hex(4),
                         ),
                     ).status_code
                     == 200

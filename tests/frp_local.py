@@ -1,6 +1,8 @@
 """Run with two upstream binary paths. No public listener or real credentials."""
 
 import httpx
+import hashlib
+import ssl
 import pathlib
 import secrets
 import shutil
@@ -127,6 +129,65 @@ transport.tls.keyFile = "key.pem"
             time.sleep(0.5)
             assert c.get(front + "status", headers=h).status_code != 200
             print("PASS disabling the route stops access")
+            target = cfg["tunnels"]["frp"]
+            target.update(enabled=True, tcp=True, remote_port=18841, domain="")
+            assert c.post(local + "settings", json=cfg).status_code == 400
+            target.update(remote_port=18843)
+            assert c.post(local + "settings", json=cfg).status_code == 200
+            tcp = "https://127.0.0.1:18843"
+            # Trust only the new panel certificate fetched from the local test fixture.
+            for attempt in range(50):
+                time.sleep(0.2)
+                try:
+                    pem = ssl.get_server_certificate(("127.0.0.1", 18843), timeout=3)
+                    break
+                except OSError:
+                    pass
+            else:
+                raise AssertionError(c.get(local + "status").json()["agents"])
+            leaf = ssl.PEM_cert_to_DER_cert(pem)
+            status = c.get(local + "status").json()
+            assert len(status["endpoints"]) == 1
+            ep = status["endpoints"][0]
+            assert ep["url"] == tcp, ep
+            assert (
+                ep["fingerprint"].replace(":", "").lower()
+                == hashlib.sha256(leaf).hexdigest()
+            )
+            context = ssl.create_default_context(cadata=pem)
+            with httpx.Client(
+                base_url=tcp, verify=context, trust_env=False, headers={"X-NetIn": "1"}
+            ) as remote:
+                assert remote.get("/").status_code == 200
+                assert remote.get("/api/status").status_code == 401
+                assert (
+                    remote.get(
+                        "/api/challenge", headers={"Host": "mismatch.invalid"}
+                    ).status_code
+                    == 403
+                )
+                assert (
+                    remote.get(
+                        "/api/challenge", headers={"Origin": "https://mismatch.invalid"}
+                    ).status_code
+                    == 403
+                )
+                assert (
+                    remote.post(
+                        "/api/login", json=creds, headers={"Origin": tcp}
+                    ).status_code
+                    == 200
+                )
+                assert not remote.get("/api/status").json()["local"]
+                assert (
+                    remote.post("/api/settings", json={**cfg, "lan": True}).status_code
+                    == 400
+                )
+            print(
+                "PASS real frp TCP, PROXY v1, no domain, HTTPS fingerprint, signed-in status, Host/Origin and local-only control"
+            )
+            target.update(enabled=False)
+            assert c.post(local + "settings", json=cfg).status_code == 200
     finally:
         host.terminate()
         frps.terminate()

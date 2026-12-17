@@ -1,7 +1,7 @@
 use super::*;
 use russh::{
     ChannelMsg, client,
-    keys::{HashAlg, PublicKeyOrCertificate},
+    keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key},
 };
 use serde::Deserialize;
 use std::net::Ipv4Addr;
@@ -15,6 +15,21 @@ struct Connect {
     fingerprint: String,
     cols: u32,
     rows: u32,
+    #[serde(default)]
+    key_auth: bool,
+}
+#[derive(Deserialize)]
+struct KeyInput {
+    private_key: String,
+    #[serde(default)]
+    passphrase: String,
+}
+impl Drop for KeyInput {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.private_key.zeroize();
+        self.passphrase.zeroize();
+    }
 }
 struct Verify {
     expected: String,
@@ -100,24 +115,64 @@ async fn connect(s: &App, who: &Session, ws: &mut WebSocket) -> Result<(), Error
             return Ok(());
         }
     };
-    ws.send(Message::Text(json!({"password":true}).to_string().into()))
+    let ask = if c.key_auth {
+        json!({"key":true})
+    } else {
+        json!({"password":true})
+    };
+    ws.send(Message::Text(ask.to_string().into()))
         .await
         .map_err(internal)?;
     let pass = zeroize::Zeroizing::new(read(ws).await?);
     if !s.live(who, true) || !allowed(s, &c) {
         return Err(forbidden());
     }
-    let success = timeout(
-        Duration::from_secs(18),
-        ssh.authenticate_password(c.user.clone(), pass.to_string()),
-    )
+    let key = if c.key_auth {
+        let input: KeyInput = serde_json::from_str(&pass).map_err(|_| bad("请提供 SSH 私钥"))?;
+        let permit = s
+            .key_decodes
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| bad("正在解析私钥，请稍后再试"))?;
+        let key = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let phrase = (!input.passphrase.is_empty()).then_some(input.passphrase.as_str());
+            decode_secret_key(input.private_key.trim(), phrase)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(|_| bad("无法读取 SSH 私钥，请检查格式和私钥口令"))?;
+        if !s.live(who, true) || !allowed(s, &c) {
+            return Err(forbidden());
+        }
+        Some(key)
+    } else {
+        None
+    };
+    let success = timeout(Duration::from_secs(18), async {
+        if let Some(key) = key {
+            let hash = ssh.best_supported_rsa_hash().await?.flatten();
+            ssh.authenticate_publickey(
+                c.user.clone(),
+                PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+            )
+            .await
+        } else {
+            ssh.authenticate_password(c.user.clone(), pass.to_string())
+                .await
+        }
+    })
     .await
     .map_err(|_| bad("SSH 登录超时"))?
     .map_err(|_| bad("SSH 登录失败"))?
     .success();
     drop(pass);
     if !success {
-        return Err(bad("SSH 账号或密码错误"));
+        return Err(bad(if c.key_auth {
+            "SSH 服务器未接受此密钥，请核对用户名及公钥授权"
+        } else {
+            "SSH 账号或密码错误"
+        }));
     }
     let mut channel = ssh.channel_open_session().await.map_err(internal)?;
     channel

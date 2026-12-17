@@ -5,12 +5,14 @@ cd "$(dirname "$0")/.."
 : "${ANDROID_NDK_HOME:?Point ANDROID_NDK_HOME at NDK r27c}"
 abi=${1:-arm64-v8a}
 case "$abi" in
+  armeabi-v7a) export GOARCH=arm GOARM=7; target=armv7a-linux-androideabi ;;
   arm64-v8a) export GOARCH=arm64; target=aarch64-linux-android ;;
+  x86) export GOARCH=386; target=i686-linux-android ;;
   x86_64) export GOARCH=amd64; target=x86_64-linux-android ;;
-  *) echo "Use arm64-v8a or x86_64" >&2; exit 1 ;;
+  *) echo "Use armeabi-v7a, arm64-v8a, x86 or x86_64" >&2; exit 1 ;;
 esac
 export GOOS=android CGO_ENABLED=1
-export CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${target}28-clang"
+export CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${target}24-clang"
 out="$PWD/android/build/native/$abi"
 work="$PWD/android/build/providers"
 mkdir -p "$out" "$work"

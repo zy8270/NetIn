@@ -1,9 +1,12 @@
 package io.netin.host
 
 import android.app.*
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -94,12 +97,47 @@ object Host {
     val setupKey = secret()
     val gate = Mutex()
 
+    fun prefs(ctx: Context) = ctx.getSharedPreferences("host", Context.MODE_PRIVATE)
+
     fun request(ctx: Context, action: String) {
-        ctx.startForegroundService(Intent(ctx, HostService::class.java).setAction(action))
+        val intent = Intent(ctx, HostService::class.java).setAction(action)
+        if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent)
+        else ctx.startService(intent)
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (
+            intent.action == Intent.ACTION_BOOT_COMPLETED &&
+                Host.prefs(context).getBoolean("boot", false) &&
+                File(context.noBackupFilesDir, "private/netin.bin").isFile
+        ) {
+            runCatching { Host.request(context, "boot") }
+        }
     }
 }
 
 class HostService : Service() {
+    private var cpu: PowerManager.WakeLock? = null
+    @Volatile private var stopped = false
+
+    @android.annotation.SuppressLint("WakelockTimeout")
+    private fun keepAwake(enable: Boolean) {
+        if (enable && cpu == null) {
+            cpu =
+                getSystemService(PowerManager::class.java)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NetIn:Host")
+                    .apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+        } else if (!enable) {
+            cpu?.let { if (it.isHeld) it.release() }
+            cpu = null
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var ready = false
     private var generation = 0L
@@ -109,9 +147,10 @@ class HostService : Service() {
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel("host", "内网访问服务", NotificationManager.IMPORTANCE_LOW)
-        )
+        if (Build.VERSION.SDK_INT >= 26)
+            manager.createNotificationChannel(
+                NotificationChannel("host", "内网访问服务", NotificationManager.IMPORTANCE_LOW)
+            )
         val open =
             PendingIntent.getActivity(
                 this,
@@ -126,9 +165,13 @@ class HostService : Service() {
                 Intent(this, HostService::class.java).setAction("stop"),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
+        @Suppress("DEPRECATION")
+        val builder =
+            if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "host")
+            else Notification.Builder(this)
         startForeground(
             100,
-            Notification.Builder(this, "host")
+            builder
                 .setContentTitle("NetIn · 内网主机")
                 .setContentText("点击管理 Web 服务和远程访问")
                 .setSmallIcon(R.drawable.ic_netin)
@@ -143,7 +186,7 @@ class HostService : Service() {
             while (isActive) {
                 delay(15_000)
                 Host.gate.withLock {
-                    if (ready && !healthy()) {
+                    if (!ready || !healthy()) {
                         if (++misses >= 2) {
                             restart()
                             misses = 0
@@ -156,15 +199,18 @@ class HostService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
         if (intent?.action == "stop") {
+            stopped = true
             stopSelf()
             return START_NOT_STICKY
         }
+        stopped = false
+        keepAwake(Host.prefs(this).getBoolean("awake", false))
         scope.launch {
             Host.gate.withLock {
                 if (intent?.action == "restart" || !ready || !healthy()) restart()
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun healthy(): Boolean =
@@ -185,6 +231,8 @@ class HostService : Service() {
             .getOrDefault(false)
 
     private suspend fun restart() {
+        if (stopped) return
+        Share.closeBrowser()
         ready = false
         Host.state.value = HostState("正在检查 Web 服务")
         val dir = File(noBackupFilesDir, "private")
@@ -228,6 +276,9 @@ class HostService : Service() {
     }
 
     override fun onDestroy() {
+        stopped = true
+        keepAwake(false)
+        Share.closeBrowser()
         scope.cancel()
         runBlocking { Host.gate.withLock { runCatching { Native.stop() } } }
         Host.state.value = HostState("已停止，点击重启 Web 可重新开启")

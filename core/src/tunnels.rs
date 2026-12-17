@@ -44,14 +44,26 @@ fn start(s: &Server, kind: &str, t: &Tunnel) -> io::Result<Running> {
         "frp" => {
             let ca = dir.join("frps.pem");
             // frpc accepts JSON. No user-provided command line or shell fragments.
+            let proxy = if t.tcp {
+                json!({"name":format!("netin-tcp-{}",t.remote_port),
+                    "type":"tcp","localIP":"127.0.0.1","localPort":crate::direct::FRP,
+                    "remotePort":t.remote_port,"transport":{"proxyProtocolVersion":"v1"}})
+            } else {
+                json!({"name":format!("netin-{}",t.domain),"type":"http","localIP":"127.0.0.1","localPort":17788,"customDomains":[t.domain]})
+            };
+            let mut tls = json!({"enable":true});
+            if !t.ca.is_empty() {
+                tls["trustedCaFile"] = json!(ca);
+                tls["serverName"] = json!(t.server);
+                write_atomic(&ca, t.ca.as_bytes())?;
+                paths.push(ca);
+            }
             let config = json!({"serverAddr":t.server,"serverPort":t.port,"auth":{"method":"token","token":t.token},
- "transport":{"tls":{"enable":true,"trustedCaFile":ca,"serverName":t.server}},
- "proxies":[{"name":format!("netin-{}",t.domain),"type":"http","localIP":"127.0.0.1","localPort":17788,"customDomains":[t.domain]}]});
+                "transport":{"tls":tls}, "proxies":[proxy]});
             let file = dir.join("frpc.json");
-            write_atomic(&ca, t.ca.as_bytes())?;
             write_atomic(&file, &serde_json::to_vec(&config)?)?;
             cmd.arg("-c").arg(&file);
-            paths.extend([file, ca]);
+            paths.push(file);
         }
         "ngrok" => {
             write_atomic(&token, t.token.as_bytes())?;

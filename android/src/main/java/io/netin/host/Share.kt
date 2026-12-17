@@ -1,14 +1,23 @@
 package io.netin.host
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.IBinder
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
+import java.net.Inet4Address
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A single tree granted by the device owner. Untrusted callers never select a content URI. */
+/** Android permissions and platform operations. Clients never supply a content URI or root path. */
 object Share {
     private lateinit var app: Context
 
@@ -32,11 +41,93 @@ object Share {
             runCatching { resolver.releasePersistableUriPermission(old, access) }
     }
 
+    fun canManage(): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        else
+            app.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+
+    @Suppress("DEPRECATION")
+    fun addresses(): List<String> =
+        runCatching {
+                val manager = app.getSystemService(ConnectivityManager::class.java)
+                manager.allNetworks
+                    .flatMap { n ->
+                        val cap = manager.getNetworkCapabilities(n) ?: return@flatMap emptyList()
+                        if (
+                            !cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                                !cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                        )
+                            return@flatMap emptyList()
+                        manager
+                            .getLinkProperties(n)
+                            ?.linkAddresses
+                            .orEmpty()
+                            .map { it.address }
+                            .filterIsInstance<Inet4Address>()
+                            .filter { it.isSiteLocalAddress }
+                            .mapNotNull { it.hostAddress }
+                    }
+                    .distinct()
+                    .sorted()
+            }
+            .getOrDefault(emptyList())
+
+    private var connection: ServiceConnection? = null
+
+    @Synchronized
+    fun closeBrowser() {
+        connection?.let { runCatching { app.unbindService(it) } }
+        connection = null
+    }
+
+    @Synchronized
+    private fun startBrowser() {
+        closeBrowser()
+        val next =
+            object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {}
+
+                override fun onServiceDisconnected(name: ComponentName?) {}
+            }
+        val intent = Intent(app, BrowserService::class.java).putExtra("key", Host.bridgeKey)
+        check(app.bindService(intent, next, Context.BIND_AUTO_CREATE))
+        connection = next
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hostInfo(op: String): String? {
+        val result = JSONObject().put("ok", true)
+        when (op) {
+            "status" ->
+                result
+                    .put("storage", canManage())
+                    .put("folder", prefs.contains("tree"))
+                    .put("addresses", JSONArray(addresses()))
+                    .put("sdk", Build.VERSION.SDK_INT)
+            "storage" -> {
+                check(
+                    canManage() &&
+                        Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED
+                )
+                result.put("root", Environment.getExternalStorageDirectory().canonicalPath)
+            }
+            "addresses" -> result.put("addresses", JSONArray(addresses()))
+            "browser_start" -> startBrowser()
+            "browser_stop" -> closeBrowser()
+            else -> return null
+        }
+        return result.toString()
+    }
+
     @JvmStatic
     @Synchronized
     fun dispatch(request: String): String =
         runCatching {
                 val msg = JSONObject(request)
+                hostInfo(msg.getString("op"))?.let {
+                    return@runCatching it
+                }
                 val root =
                     requireNotNull(
                         DocumentFile.fromTreeUri(

@@ -11,6 +11,8 @@ pub struct FilePath {
     #[serde(default)]
     tree: bool,
     #[serde(default)]
+    storage: bool,
+    #[serde(default)]
     path: String,
 }
 pub fn safe(p: &str) -> Result<&str, Error> {
@@ -25,6 +27,29 @@ pub fn safe(p: &str) -> Result<&str, Error> {
     }
     Ok(p)
 }
+// Ask Android for the root on every operation. The HTTP caller can only
+// choose a scope, never the host path. cap-std confines all relative paths.
+async fn base(s: &Server, storage: bool, p: &str) -> Result<cap_std::fs::Dir, Error> {
+    if !storage {
+        return s.root.try_clone().map_err(internal);
+    }
+    if protected(p) {
+        return Err(forbidden());
+    }
+    let response = android::document(json!({"op":"storage"}))
+        .await
+        .map_err(|_| bad("请先在安卓主机的文件页授权访问所有文件"))?;
+    let root = response["root"].as_str().ok_or_else(forbidden)?;
+    cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority()).map_err(internal)
+}
+fn protected(p: &str) -> bool {
+    let mut parts = p.split('/');
+    let first = parts.next().unwrap_or("");
+    first.eq_ignore_ascii_case("android")
+        && parts
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("data") || s.eq_ignore_ascii_case("obb"))
+}
 pub async fn list(State(s): State<App>, Query(q): Query<FilePath>) -> Api {
     let p = if q.path.is_empty() {
         "."
@@ -36,13 +61,9 @@ pub async fn list(State(s): State<App>, Query(q): Query<FilePath>) -> Api {
             android::document(json!({"op":"list","path":q.path})).await?,
         ));
     }
+    let root = base(&s, q.storage, p).await?;
     let mut items = vec![];
-    for e in s
-        .root
-        .read_dir(p)
-        .map_err(|_| bad("目录不可用"))?
-        .take(5001)
-    {
+    for e in root.read_dir(p).map_err(|_| bad("目录不可用"))?.take(5001) {
         let e = e.map_err(internal)?;
         let kind = e.file_type().map_err(internal)?;
         if !kind.is_dir() && !kind.is_file() {
@@ -51,7 +72,7 @@ pub async fn list(State(s): State<App>, Query(q): Query<FilePath>) -> Api {
         let Ok(name) = e.file_name().into_string() else {
             continue;
         };
-        if safe(&name).is_err() {
+        if safe(&name).is_err() || (q.storage && protected(&format!("{p}/{name}"))) {
             continue;
         }
         let m = e.metadata().map_err(internal)?;
@@ -66,6 +87,8 @@ pub async fn list(State(s): State<App>, Query(q): Query<FilePath>) -> Api {
 pub struct Op {
     #[serde(default)]
     tree: bool,
+    #[serde(default)]
+    storage: bool,
     op: String,
     path: String,
     #[serde(default)]
@@ -86,34 +109,41 @@ pub async fn change(State(s): State<App>, Json(op): Json<Op>) -> Api {
             android::document(json!({"op":op.op,"path":p,"to":to})).await?,
         ));
     }
+    let root = base(&s, op.storage, p).await?;
+    if op.storage
+        && (protected(&op.to)
+            || p.eq_ignore_ascii_case("android")
+            || op.to.eq_ignore_ascii_case("android"))
+    {
+        return Err(forbidden());
+    }
     match op.op.as_str() {
-        "mkdir" => s
-            .root
+        "mkdir" => root
             .create_dir(p)
             .map_err(|_| bad("创建失败，目录可能已存在"))?,
         "rename" => {
             let dest = safe(&op.to)?;
-            if s.root.symlink_metadata(dest).is_ok() {
+            if root.symlink_metadata(dest).is_ok() {
                 return Err(bad("新名称已存在"));
             }
-            s.root.rename(p, &s.root, dest).map_err(internal)?;
+            root.rename(p, &root, dest).map_err(internal)?;
         }
         "delete" => {
-            let m = s.root.symlink_metadata(p).map_err(internal)?;
+            let m = root.symlink_metadata(p).map_err(internal)?;
             if m.is_dir() {
-                s.root.remove_dir(p).map_err(|_| bad("只支持删除空目录"))?
+                root.remove_dir(p).map_err(|_| bad("只支持删除空目录"))?
             } else {
-                s.root.remove_file(p).map_err(internal)?
+                root.remove_file(p).map_err(internal)?
             }
         }
         _ => return Err(bad("未知操作")),
     }
     ok()
 }
-struct Part(App, String);
-impl Drop for Part {
+struct Part<'a>(&'a cap_std::fs::Dir, String);
+impl Drop for Part<'_> {
     fn drop(&mut self) {
-        let _ = self.0.root.remove_file(&self.1);
+        let _ = self.0.remove_file(&self.1);
     }
 }
 pub async fn upload(
@@ -127,19 +157,19 @@ pub async fn upload(
         let f = android::file("write", p).await?;
         return write_upload(&s, &who, f, body).await;
     }
-    if s.root.symlink_metadata(p).is_ok() {
+    let root = base(&s, q.storage, p).await?;
+    if root.symlink_metadata(p).is_ok() {
         return Err(bad("文件已存在"));
     }
-    let tmp = Part(s.clone(), format!(".netin-{}", auth::secret()));
-    let f = s
-        .root
+    let tmp = Part(&root, format!(".netin-{}", auth::secret()));
+    let f = root
         .open_with(&tmp.1, OpenOptions::new().write(true).create_new(true))
         .map_err(internal)?;
     let _ = write_upload(&s, &who, tokio::fs::File::from_std(f.into_std()), body).await?;
-    if s.root.symlink_metadata(p).is_ok() {
+    if root.symlink_metadata(p).is_ok() {
         return Err(bad("文件已存在"));
     }
-    s.root.rename(&tmp.1, &s.root, p).map_err(internal)?;
+    root.rename(&tmp.1, &root, p).map_err(internal)?;
     ok()
 }
 fn range(raw: &str, size: u64) -> Option<(u64, u64)> {
@@ -169,7 +199,13 @@ pub async fn download(
     let mut f = if q.tree {
         android::file("read", p).await?
     } else {
-        tokio::fs::File::from_std(s.root.open(p).map_err(|_| bad("文件不可用"))?.into_std())
+        tokio::fs::File::from_std(
+            base(&s, q.storage, p)
+                .await?
+                .open(p)
+                .map_err(|_| bad("文件不可用"))?
+                .into_std(),
+        )
     };
     let m = f.metadata().await.map_err(internal)?;
     if !m.is_file() {
@@ -250,6 +286,9 @@ mod tests {
             assert!(safe(p).is_err())
         }
         assert!(safe("照片/合影.jpg").is_ok());
+        assert!(protected("Android/data/example"));
+        assert!(protected("android/OBB"));
+        assert!(!protected("Android/media/目录"));
     }
     #[test]
     fn seeking() {
