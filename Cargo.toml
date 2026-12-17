@@ -1,0 +1,9 @@
+[workspace]
+members = ["core"]
+resolver = "3"
+
+[profile.release]
+strip = true
+opt-level = "s"
+lto = "thin"
+codegen-units = 8
