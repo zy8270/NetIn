@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -12,15 +13,20 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.*
+import io.netin.brand.Res
+import io.netin.brand.netin
 import java.util.Base64
 import kotlinx.coroutines.*
+import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.skia.Image
 
 fun main() = application {
     var current by remember { mutableStateOf<Panel?>(null) }
     val scope = rememberCoroutineScope()
+    val logo = painterResource(Res.drawable.netin)
     Window(
         title = "NetIn · 内网连接",
+        icon = logo,
         state = rememberWindowState(width = 475.dp, height = 685.dp),
         onCloseRequest = {
             current?.stop()
@@ -65,7 +71,13 @@ fun main() = application {
                 Modifier.fillMaxSize().background(Color(0xfff5f8f7)).padding(34.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("NetIn", fontSize = 32.sp, color = primary, fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Image(logo, contentDescription = null, modifier = Modifier.size(38.dp))
+                    Text("NetIn", fontSize = 32.sp, color = primary, fontWeight = FontWeight.Bold)
+                }
                 Text(
                     if (running) "已启用内网路由" else "连接安卓主机",
                     fontSize = 22.sp,

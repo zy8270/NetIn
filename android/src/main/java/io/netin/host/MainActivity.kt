@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -26,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -203,7 +205,22 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     topBar = {
                         TopAppBar(
-                            title = { Text("NetIn") },
+                            title = {
+                                BoxWithConstraints {
+                                    val compact = maxWidth < 96.dp
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Image(
+                                            painterResource(R.drawable.ic_netin),
+                                            contentDescription = if (compact) "NetIn" else null,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                        if (!compact) {
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("NetIn", maxLines = 1)
+                                        }
+                                    }
+                                }
+                            },
                             actions = {
                                 TextButton(onClick = { showHost = true }) { Text("主机") }
                                 TextButton(

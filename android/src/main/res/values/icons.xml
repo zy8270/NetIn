@@ -1,0 +1,5 @@
+<resources>
+    <color name="netin_tile">#053541</color>
+    <!-- Android 7 launchers use the same complete tile as the app bar. -->
+    <item type="mipmap" name="ic_launcher">@drawable/ic_netin</item>
+</resources>

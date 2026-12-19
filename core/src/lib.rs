@@ -336,6 +336,15 @@ fn routes(s: App, port: u16) -> Router {
             get(|| async { axum::response::Html(include_str!("../../web/index.html")) }),
         )
         .route(
+            "/netin.svg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/svg+xml")],
+                    include_str!("../../brand/netin.svg"),
+                )
+            }),
+        )
+        .route(
             "/main.js",
             get(|| async {
                 (

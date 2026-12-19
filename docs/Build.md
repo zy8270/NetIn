@@ -67,6 +67,8 @@ python3 scripts/check_apk.py android/build/outputs/apk/debug/android-debug.apk
 
 ## Windows 便携版
 
+构建启动器时会把 `brand/netin.ico` 写入 `NetIn.exe`。请提供 `llvm-windres` 或 `x86_64-w64-mingw32-windres`。如果已按上文设置 `ANDROID_NDK_HOME`，脚本也会在 NDK 中查找该工具。
+
 ```bash
 ./gradlew :windows:portableClasspath
 bash scripts/windows.sh

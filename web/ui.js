@@ -95,7 +95,7 @@ export const icon = (name, size = 18) =>
     'stroke-width': 1.8,
     'aria-hidden': true,
   }).outerHTML
-export const logo = `<div class="brand"><svg viewBox="0 0 40 40" width="35" height="35"><rect fill="#103f43" width="40" height="40" rx="11"/><path d="M10 29V11L30 29V11" fill="none" stroke="#98f1ce" stroke-width="5" stroke-linejoin="round"/></svg>NetIn</div>`
+export const logo = `<div class="brand"><img src="/netin.svg" width="36" height="36" alt="">NetIn</div>`
 export const field = (title, name, value = '', type = 'text', attrs = '') =>
   `<label>${title}<input type="${type}" name="${name}" value="${esc(value)}" ${attrs}></label>`
 export const toggle = (name, text, on) =>

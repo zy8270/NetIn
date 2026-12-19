@@ -174,7 +174,7 @@ class HostService : Service() {
             builder
                 .setContentTitle("NetIn · 内网主机")
                 .setContentText("点击管理 Web 服务和远程访问")
-                .setSmallIcon(R.drawable.ic_netin)
+                .setSmallIcon(R.drawable.ic_netin_status)
                 .setContentIntent(open)
                 .setOngoing(true)
                 .addAction(Notification.Action.Builder(null, "停止服务", stop).build())

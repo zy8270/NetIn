@@ -60,12 +60,19 @@ host.stdout.once('data', async (buf) => {
   try {
     w.eval(fs.readFileSync('web/dist/main.js', 'utf-8'))
     await wait('#sign')
+    const icon = $('link[rel="icon"]').href
+    assert.equal($('.brand img').src, icon)
+    const mark = await w.fetch(icon)
+    assert.equal(mark.status, 200)
+    assert.equal(mark.headers.get('content-type'), 'image/svg+xml')
+    assert.equal(await mark.text(), fs.readFileSync('brand/netin.svg', 'utf8'))
     assert.equal($('#sign').elements.password.minLength, 8)
     $('#sign').elements.user.value = 'devAdmin'
     $('#sign').elements.password.value = $('#sign').elements.again.value =
       require('node:crypto').randomUUID()
     submit('#sign')
     await wait('.hero')
+    assert.equal($('aside .brand img').src, icon)
     assert.match($('#endpointList').textContent, /127\.0\.0\.1:17787/)
     console.log('PASS bootstrap and access addresses')
     for (const [h, q] of Object.entries({
